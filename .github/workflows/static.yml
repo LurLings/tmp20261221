@@ -4,6 +4,8 @@ name: PPT转换与网页发布
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     paths:
       - '**.pptx'
       - '.github/workflows/static.yml'
@@ -14,166 +16,196 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: ppt-pages
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
 
     steps:
       # 1. 获取仓库文件
-      - name: 获取仓库文件
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v5
 
       # 2. 安装转换工具和中文字体
-      - name: 安装转换工具和中文字体
+      - name: 安装转换工具及中文字体
         run: |
           sudo apt-get update
 
           sudo apt-get install -y \
-            libreoffice-impress \
+            libreoffice \
             poppler-utils \
-            fonts-liberation \
+            fontconfig \
             fonts-noto-cjk \
             fonts-noto-cjk-extra \
-            fontconfig
+            fonts-wqy-microhei
 
           sudo fc-cache -f -v
 
-          echo "检查中文字体："
-          fc-match "Noto Sans CJK SC"
-          fc-match "Noto Serif CJK SC"
-
-      # 3. 转换PPT、提取文字、生成图片
-      - name: 转换PPT并提取文字和图片
+      # 3. 检查中文字体
+      - name: 检查中文字体
         run: |
-          set -e
+          echo "===== Noto Sans CJK SC ====="
+          fc-match "Noto Sans CJK SC"
 
-          PPT="$(find . -type f \
-            -name '省级电商集采平台创新工作室-2026.pptx' \
-            -print -quit)"
+          echo "===== 中文字体列表 ====="
+          fc-list :lang=zh family | sort -u | head -30
 
-          if [ -z "$PPT" ]; then
-            echo "没有找到目标PPT文件，请检查文件名。"
+      # 4. 查找PPT文件
+      - name: 查找PPT文件
+        run: |
+          PPT_FILE=$(find . -maxdepth 3 -type f -iname "*.pptx" | head -1)
+
+          if [ -z "$PPT_FILE" ]; then
+            echo "错误：仓库中没有找到PPTX文件"
             exit 1
           fi
 
-          echo "找到PPT：$PPT"
+          echo "找到PPT文件：$PPT_FILE"
+          echo "PPT_FILE=$PPT_FILE" >> "$GITHUB_ENV"
 
-          mkdir -p site/slides
+      # 5. 创建输出目录
+      - name: 创建输出目录
+        run: |
+          mkdir -p output
+          mkdir -p output/slides
 
-          # 使用LibreOffice转换为PDF
+      # 6. 使用LibreOffice转换为PDF
+      - name: PPT转换PDF
+        run: |
           libreoffice \
+            -env:UserInstallation=file:///tmp/lo-profile \
             --headless \
             --convert-to pdf \
-            --outdir site \
-            "$PPT"
+            --outdir output \
+            "$PPT_FILE"
 
-          PDF="site/$(basename "${PPT%.*}").pdf"
+          PDF_FILE=$(find output -maxdepth 1 -type f -iname "*.pdf" | head -1)
 
-          if [ ! -f "$PDF" ]; then
-            echo "PPT转PDF失败。"
+          if [ -z "$PDF_FILE" ]; then
+            echo "错误：PDF转换失败"
             exit 1
           fi
 
-          # 保存完整PDF
-          cp "$PDF" site/presentation.pdf
+          echo "PDF_FILE=$PDF_FILE" >> "$GITHUB_ENV"
 
-          # 提取所有页面文字
-          pdftotext -layout "$PDF" site/slides.txt
-
-          # 将PDF逐页转换为PNG
-          pdftoppm -png -r 150 "$PDF" site/slides/page
-
-          # 统计页数
-          PAGE_COUNT=$(find site/slides -name 'page-*.png' | wc -l)
-
-          echo "成功生成 ${PAGE_COUNT} 页幻灯片图片"
-
-          # 生成浏览网页
-          python3 - <<'PY'
-          from pathlib import Path
-          import html
-
-          pages = sorted(
-              Path("site/slides").glob("page-*.png"),
-              key=lambda p: int(p.stem.split("-")[-1])
-          )
-
-          html_content = [
-              "<!DOCTYPE html>",
-              "<html lang='zh-CN'>",
-              "<head>",
-              "<meta charset='UTF-8'>",
-              "<meta name='viewport' content='width=device-width, initial-scale=1'>",
-              "<title>省级电商集采平台创新工作室-2026</title>",
-              "<style>",
-              "body{font-family:'Noto Sans CJK SC','Microsoft YaHei',sans-serif;",
-              "max-width:1100px;margin:30px auto;padding:0 16px;",
-              "background:#f4f5f7;color:#222;}",
-              "h1{text-align:center;margin-bottom:25px;}",
-              "h2{font-size:18px;margin-top:35px;}",
-              ".links{text-align:center;margin:20px;}",
-              ".links a{display:inline-block;margin:8px;padding:10px 18px;",
-              "background:#fff;border-radius:6px;color:#1769aa;",
-              "text-decoration:none;}",
-              "img{width:100%;height:auto;display:block;",
-              "margin:12px 0 30px;background:white;",
-              "box-shadow:0 2px 10px #ccc;border-radius:5px;}",
-              "</style>",
-              "</head>",
-              "<body>",
-              "<h1>省级电商集采平台创新工作室-2026</h1>",
-              "<div class='links'>",
-              "<a href='presentation.pdf'>查看完整PDF</a>",
-              "<a href='slides.txt'>查看全部文字</a>",
-              "</div>"
-          ]
-
-          for i, page in enumerate(pages, 1):
-              html_content.append(f"<h2>第{i}页</h2>")
-              html_content.append(
-                  f"<img src='slides/{html.escape(page.name)}' "
-                  f"alt='第{i}页幻灯片'>"
-              )
-
-          html_content.extend([
-              "</body>",
-              "</html>"
-          ])
-
-          Path("site/index.html").write_text(
-              "\n".join(html_content),
-              encoding="utf-8"
-          )
-
-          print(f"网页生成完成，共 {len(pages)} 页")
-          PY
-
-      # 4. 检查生成文件
-      - name: 检查生成结果
+      # 7. 提取PPT文字
+      - name: 提取PPT文字
         run: |
-          echo "生成文件列表："
-          find site -maxdepth 2 -type f -printf '%p %k KB\n'
+          pdftotext -layout "$PDF_FILE" output/slides.txt
 
-          test -s site/presentation.pdf
-          test -s site/slides.txt
-          test -s site/index.html
-          test "$(find site/slides -name 'page-*.png' | wc -l)" -gt 0
+          echo "文字提取完成"
+          wc -l output/slides.txt
 
-          echo "文件检查通过。"
+      # 8. PDF逐页转换为PNG
+      - name: 逐页生成高清图片
+        run: |
+          pdftoppm \
+            -png \
+            -r 150 \
+            "$PDF_FILE" \
+            output/slides/page
 
-      # 5. 配置GitHub Pages
-      - name: 配置GitHub Pages
+          echo "===== 图片生成结果 ====="
+          ls -lh output/slides/
+
+      # 9. 生成网页
+      - name: 生成网页
+        run: |
+          cat > output/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>PPT在线预览</title>
+            <style>
+              body {
+                margin: 0;
+                padding: 20px;
+                background: #f2f3f5;
+                color: #222;
+                font-family: "Noto Sans CJK SC",
+                  "Microsoft YaHei", sans-serif;
+              }
+              h1 {
+                text-align: center;
+                font-size: 24px;
+              }
+              .slide {
+                max-width: 1100px;
+                margin: 24px auto;
+                padding: 12px;
+                background: white;
+                box-shadow: 0 2px 10px #0001;
+              }
+              .slide img {
+                display: block;
+                width: 100%;
+                height: auto;
+              }
+              .number {
+                padding: 8px;
+                color: #666;
+                text-align: center;
+              }
+              a {
+                color: #1677ff;
+              }
+            </style>
+          </head>
+          <body>
+            <h1>PPT在线预览</h1>
+            <p style="text-align:center">
+              <a href="slides.txt">查看PPT提取文字</a>
+              |
+              <a href="PPT.pdf">下载PDF</a>
+            </p>
+          EOF
+
+          for file in output/slides/page-*.png; do
+            [ -f "$file" ] || continue
+
+            name=$(basename "$file")
+
+            cat >> output/index.html <<EOF
+            <div class="slide">
+              <div class="number">${name}</div>
+              <img src="slides/${name}" alt="${name}">
+            </div>
+          EOF
+          done
+
+          cat >> output/index.html <<'EOF'
+          </body>
+          </html>
+          EOF
+
+          cp "$PDF_FILE" output/PPT.pdf
+
+      # 10. 检查最终文件
+      - name: 检查发布文件
+        run: |
+          echo "===== 输出目录 ====="
+          find output -maxdepth 2 -type f -printf '%p %k KB\n'
+
+          test -s output/index.html
+          test -s output/slides.txt
+          test -s output/PPT.pdf
+          test -n "$(find output/slides -name '*.png' -print -quit)"
+
+      # 11. 配置GitHub Pages
+      - name: 配置Pages
         uses: actions/configure-pages@v5
 
-      # 6. 上传网页文件
-      - name: 上传网页文件
-        uses: actions/upload-pages-artifact@v3
+      # 12. 上传网页文件
+      - name: 上传Pages文件
+        uses: actions/upload-pages-artifact@v4
         with:
-          path: site
+          path: output
 
-      # 7. 发布网页
-      - name: 发布网页
+      # 13. 发布网页
+      - name: 发布Pages
+        id: deployment
         uses: actions/deploy-pages@v4
