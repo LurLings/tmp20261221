@@ -22,28 +22,53 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
+      # 1. 获取仓库文件
       - name: 获取仓库文件
         uses: actions/checkout@v4
 
-      - name: 安装转换工具
+      # 2. 安装转换工具和中文字体
+      - name: 安装转换工具和中文字体
         run: |
           sudo apt-get update
-          sudo apt-get install -y libreoffice-impress poppler-utils fonts-liberation
 
+          sudo apt-get install -y \
+            libreoffice-impress \
+            poppler-utils \
+            fonts-liberation \
+            fonts-noto-cjk \
+            fonts-noto-cjk-extra \
+            fontconfig
+
+          sudo fc-cache -f -v
+
+          echo "检查中文字体："
+          fc-match "Noto Sans CJK SC"
+          fc-match "Noto Serif CJK SC"
+
+      # 3. 转换PPT、提取文字、生成图片
       - name: 转换PPT并提取文字和图片
         run: |
           set -e
 
-          PPT="$(find . -type f -name '省级电商集采平台创新工作室-2026.pptx' -print -quit)"
+          PPT="$(find . -type f \
+            -name '省级电商集采平台创新工作室-2026.pptx' \
+            -print -quit)"
 
           if [ -z "$PPT" ]; then
             echo "没有找到目标PPT文件，请检查文件名。"
             exit 1
           fi
 
+          echo "找到PPT：$PPT"
+
           mkdir -p site/slides
 
-          libreoffice --headless --convert-to pdf --outdir site "$PPT"
+          # 使用LibreOffice转换为PDF
+          libreoffice \
+            --headless \
+            --convert-to pdf \
+            --outdir site \
+            "$PPT"
 
           PDF="site/$(basename "${PPT%.*}").pdf"
 
@@ -52,50 +77,103 @@ jobs:
             exit 1
           fi
 
+          # 保存完整PDF
           cp "$PDF" site/presentation.pdf
-          pdftotext -layout "$PDF" site/slides.txt
-          pdftoppm -png -r 110 "$PDF" site/slides/page
 
+          # 提取所有页面文字
+          pdftotext -layout "$PDF" site/slides.txt
+
+          # 将PDF逐页转换为PNG
+          pdftoppm -png -r 150 "$PDF" site/slides/page
+
+          # 统计页数
+          PAGE_COUNT=$(find site/slides -name 'page-*.png' | wc -l)
+
+          echo "成功生成 ${PAGE_COUNT} 页幻灯片图片"
+
+          # 生成浏览网页
           python3 - <<'PY'
           from pathlib import Path
+          import html
 
           pages = sorted(
               Path("site/slides").glob("page-*.png"),
               key=lambda p: int(p.stem.split("-")[-1])
           )
 
-          html = [
-              "<!doctype html><html lang='zh-CN'><head>",
-              "<meta charset='utf-8'>",
-              "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+          html_content = [
+              "<!DOCTYPE html>",
+              "<html lang='zh-CN'>",
+              "<head>",
+              "<meta charset='UTF-8'>",
+              "<meta name='viewport' content='width=device-width, initial-scale=1'>",
               "<title>省级电商集采平台创新工作室-2026</title>",
-              "<style>body{font-family:Arial,sans-serif;max-width:1000px;"
-              "margin:30px auto;padding:0 16px;background:#f5f5f5}"
-              "img{width:100%;height:auto;display:block;margin:12px 0 30px;"
-              "box-shadow:0 2px 8px #bbb}</style>",
-              "</head><body>",
+              "<style>",
+              "body{font-family:'Noto Sans CJK SC','Microsoft YaHei',sans-serif;",
+              "max-width:1100px;margin:30px auto;padding:0 16px;",
+              "background:#f4f5f7;color:#222;}",
+              "h1{text-align:center;margin-bottom:25px;}",
+              "h2{font-size:18px;margin-top:35px;}",
+              ".links{text-align:center;margin:20px;}",
+              ".links a{display:inline-block;margin:8px;padding:10px 18px;",
+              "background:#fff;border-radius:6px;color:#1769aa;",
+              "text-decoration:none;}",
+              "img{width:100%;height:auto;display:block;",
+              "margin:12px 0 30px;background:white;",
+              "box-shadow:0 2px 10px #ccc;border-radius:5px;}",
+              "</style>",
+              "</head>",
+              "<body>",
               "<h1>省级电商集采平台创新工作室-2026</h1>",
-              "<p><a href='presentation.pdf'>查看完整PDF</a> | "
-              "<a href='slides.txt'>查看全部文字</a></p>"
+              "<div class='links'>",
+              "<a href='presentation.pdf'>查看完整PDF</a>",
+              "<a href='slides.txt'>查看全部文字</a>",
+              "</div>"
           ]
 
           for i, page in enumerate(pages, 1):
-              html.append(f"<h2>第{i}页</h2>")
-              html.append(f"<img src='slides/{page.name}' alt='第{i}页幻灯片'>")
+              html_content.append(f"<h2>第{i}页</h2>")
+              html_content.append(
+                  f"<img src='slides/{html.escape(page.name)}' "
+                  f"alt='第{i}页幻灯片'>"
+              )
 
-          html.append("</body></html>")
-          Path("site/index.html").write_text("\n".join(html), encoding="utf-8")
+          html_content.extend([
+              "</body>",
+              "</html>"
+          ])
 
-          print(f"成功生成 {len(pages)} 页幻灯片图片")
+          Path("site/index.html").write_text(
+              "\n".join(html_content),
+              encoding="utf-8"
+          )
+
+          print(f"网页生成完成，共 {len(pages)} 页")
           PY
 
+      # 4. 检查生成文件
+      - name: 检查生成结果
+        run: |
+          echo "生成文件列表："
+          find site -maxdepth 2 -type f -printf '%p %k KB\n'
+
+          test -s site/presentation.pdf
+          test -s site/slides.txt
+          test -s site/index.html
+          test "$(find site/slides -name 'page-*.png' | wc -l)" -gt 0
+
+          echo "文件检查通过。"
+
+      # 5. 配置GitHub Pages
       - name: 配置GitHub Pages
         uses: actions/configure-pages@v5
 
+      # 6. 上传网页文件
       - name: 上传网页文件
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
+      # 7. 发布网页
       - name: 发布网页
         uses: actions/deploy-pages@v4
